@@ -31,6 +31,7 @@ When you are on the **Player Tab**, the middle section displays your storage:
   * Clean list of folders and audio tracks (MP3, M4A, FLAC, WAV, AAC, OGG, OPUS, and ZIP archives).
   * Every item announces its name, duration, and file size clearly to screen readers.
   * Tapping a folder opens it. Tapping a track plays it immediately.
+  * **Play This Folder & Sequential Multi-ZIP Playback**: Focus any folder in Explorer or Library and use **Play this folder** (available in the options menu and TalkBack accessibility actions) to play all audio tracks and multiple ZIP archives inside the folder in natural order—each ZIP plays completely from start to finish before moving to the next ZIP.
 
 ---
 
@@ -57,6 +58,9 @@ At the bottom of the Player tab, you have a complete playback unit:
   * **Prev Folder**: Jump to and play the previous sibling folder or ZIP archive containing audio tracks.
   * **Play Mode**: Switch between Play All, Repeat One, Repeat All, and Shuffle.
   * **Next Folder**: Jump to and play the next sibling folder or ZIP archive containing audio tracks.
+
+* **Jukebox Track Splitter (Long Audio Files)**:
+  * Automatically scans long audio tracks and jukeboxes in the background for silence gaps (`>= 1.0s`) and lets you jump track-by-track using **Next** / **Previous** or select any detected song directly from the track list.
 
 * **Main Transport Controls**:
   * **Rewind 10s**: Jump back by a few seconds (step size can be configured: 5s, 10s, 30s, 1m).
@@ -162,12 +166,22 @@ Control playback without taking the phone out of your pocket:
 
 ---
 
+## What's New in v1.0.8
+
+* **Screen-Off Playback & Android 11–17 Reliability**: Fixed foreground notification service and configuration-change crashes when turning off the screen during playback on Android 11 through Android 17.
+* **Sequential Multi-ZIP Folder Playback**: Folders containing multiple ZIP archives now play every track in each ZIP to completion before automatically continuing to the next ZIP.
+* **Play This Folder Action**: Added a dedicated **Play this folder** action in folder option dialogs and the TalkBack accessibility action menu.
+* **Smart Queue Container Completion**: Queued ZIP archives and folders finish playing all internal tracks sequentially before advancing to the next item in the Play Queue.
+* **Jukebox Track Splitting (`>= 1.0s` Silence Detection)**: Improved automatic and manual multi-track splitting accuracy and scanning speed.
+
+---
+
 ## Download & Installation
 
 You can download the latest official APK from the **[Releases](https://github.com/KTShihab/KTSAdvancedMediaPlayer/releases)** section of this repository.
 
-1. Download `KTSAdvancedMediaPlayer.apk`.
-2. Tap the downloaded file to install on your Android device (Android 10+ recommended).
+1. Download `KTSAdvancedMediaPlayer.apk` (or `app-release.apk`).
+2. Tap the downloaded file to install on your Android device (Android 10+ / Android 11–17 supported).
 3. Open the app and grant storage and notification permissions when prompted.
 
 ---

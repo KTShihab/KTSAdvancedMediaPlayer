@@ -167,7 +167,7 @@ public class MainActivity extends AppCompatActivity {
     private EditText inputSearch;
     private Button btnSort, btnStream, btnQueue, btnPlayMode, btnPrev, btnPlay, btnNext;
     private Button btnPrevFolder, btnNextFolder;
-    private Button btnRewind, btnForward, btnSpeed, btnJump, btnLoop, btnBookmark;
+    private Button btnRewind, btnForward, btnSpeed, btnJump, btnLoop, btnJukebox, btnBookmark;
     private SeekBar seekBarPlayback;
     private TextView tvCurrentProgressTime, tvTotalProgressTime;
     private Button btnSliderStepSetting;
@@ -223,7 +223,11 @@ public class MainActivity extends AppCompatActivity {
     private String currentPlayingFile = "";
     private int playMode = 0;
 
-    private Button btnClearZipCache, btnClearSharedMediaCache, btnClearAllCache, btnAutoPlayNextFolder;
+    private Button btnClearZipCache, btnClearSharedMediaCache, btnClearAllCache, btnAutoPlayNextFolder, btnAutoJukeboxToggle;
+    private final List<JukeboxTrackManager.JukeboxTrack> activeJukeboxTracks = new ArrayList<>();
+    private int lastReportedJukeboxTrackIdx = -1;
+    private String currentJukeboxScannedPath = "";
+    private boolean isAutoJukeboxScanRunning = false;
     private String currentZipName = "";
     private String currentZipFilePath = "";
     private boolean isBrowsingZip = false;
@@ -286,7 +290,11 @@ public class MainActivity extends AppCompatActivity {
 
     private final List<QueueItem> playQueue = new ArrayList<>();
     private boolean isPlayingFromQueue = false;
+    private boolean isPlayingQueueContainer = false;
     private boolean isInternalQueuePlayback = false;
+    private final List<File> folderZipPlaylist = new ArrayList<>();
+    private int folderZipIndex = -1;
+    private boolean folderZipPreserveQueue = false;
     private List<String> savedFolderPlaylist = null;
     private int savedFolderNextIndex = -1;
     private String savedFolderDir = null;
@@ -294,6 +302,8 @@ public class MainActivity extends AppCompatActivity {
     private String savedZipName = null;
     private String savedDriveFolderUrl = null;
     private String savedDriveFolderName = null;
+    private List<File> savedFolderZipPlaylist = null;
+    private int savedFolderZipIndex = -1;
 
     private final List<String> globalAudioNames = new ArrayList<>();
     private final List<String> globalAudioPaths = new ArrayList<>();
@@ -976,6 +986,7 @@ public class MainActivity extends AppCompatActivity {
                 currentAudioList.add(t.streamUrl);
                 mediaItems.add(new MediaItem.Builder()
                         .setUri(t.streamUrl)
+                        .setTag(t.streamUrl)
                         .setMediaMetadata(new androidx.media3.common.MediaMetadata.Builder().setTitle(t.title).build())
                         .build());
             }
@@ -1176,6 +1187,7 @@ public class MainActivity extends AppCompatActivity {
         btnSpeed = findViewById(R.id.btnSpeed);
         btnJump = findViewById(R.id.btnJump);
         btnLoop = findViewById(R.id.btnLoop);
+        btnJukebox = findViewById(R.id.btnJukebox);
         btnBookmark = findViewById(R.id.btnBookmark);
         seekBarPlayback = findViewById(R.id.seekBarPlayback);
         tvCurrentProgressTime = findViewById(R.id.tvCurrentProgressTime);
@@ -1237,6 +1249,7 @@ public class MainActivity extends AppCompatActivity {
         btnFadeConfig = findViewById(R.id.btnFadeConfig);
         btnGapConfig = findViewById(R.id.btnGapConfig);
         btnAutoPlayNextFolder = findViewById(R.id.btnAutoPlayNextFolder);
+        btnAutoJukeboxToggle = findViewById(R.id.btnAutoJukeboxToggle);
         btnSkipSilence = findViewById(R.id.btnSkipSilence);
         seekLoudness = findViewById(R.id.seekLoudness);
 
@@ -2678,7 +2691,18 @@ public class MainActivity extends AppCompatActivity {
         tvNowPlaying.setText(title);
 
         StringBuilder sub = new StringBuilder();
+        if (activeJukeboxTracks.size() > 1 && mediaPlayer != null) {
+            int jIdx = JukeboxTrackManager.getTrackIndexAtPosition(activeJukeboxTracks, mediaPlayer.getCurrentPosition());
+            if (jIdx >= 0 && jIdx < activeJukeboxTracks.size()) {
+                JukeboxTrackManager.JukeboxTrack jt = activeJukeboxTracks.get(jIdx);
+                sub.append("Jukebox ").append(jIdx + 1).append("/").append(activeJukeboxTracks.size());
+                if (jt.title != null && !jt.title.isEmpty()) {
+                    sub.append(": ").append(jt.title);
+                }
+            }
+        }
         if (artist != null && !artist.trim().isEmpty()) {
+            if (sub.length() > 0) sub.append(" • ");
             sub.append(artist.trim());
         }
         if (album != null && !album.trim().isEmpty()) {
@@ -2781,7 +2805,12 @@ public class MainActivity extends AppCompatActivity {
             dialogTitle += "\n" + subText;
         }
 
+        String jukeboxOpt = (activeJukeboxTracks.size() > 1)
+                ? "Jukebox Tracks (" + activeJukeboxTracks.size() + " Tracks)"
+                : "Jukebox Tracks (Auto-Split by Silence)";
+
         String[] options = new String[]{
+                jukeboxOpt,
                 "Share Track",
                 "Schedule Play",
                 "Set as Ringtone",
@@ -2795,7 +2824,10 @@ public class MainActivity extends AppCompatActivity {
                 .setTitle(dialogTitle)
                 .setItems(options, (dialog, which) -> {
                     switch (which) {
-                        case 0: // Share Track
+                        case 0: // Jukebox Tracks
+                            showJukeboxTracksDialog(currentPlayingFile);
+                            break;
+                        case 1: // Share Track
                             if (currentPlayingFile.startsWith("http")) {
                                 Intent shareIntent = new Intent(Intent.ACTION_SEND);
                                 shareIntent.setType("text/plain");
@@ -2810,28 +2842,28 @@ public class MainActivity extends AppCompatActivity {
                                 }
                             }
                             break;
-                        case 1: // Schedule Play
+                        case 2: // Schedule Play
                             File npf = new File(currentPlayingFile);
                             showSchedulePlayDialog(currentPlayingFile, tvNowPlaying.getText().toString(), false, ZipMediaManager.isZipFile(npf.getName()));
                             break;
-                        case 2: // Set as Ringtone
+                        case 3: // Set as Ringtone
                             setTrackAsRingtone(currentPlayingFile);
                             break;
-                        case 3: // Add to Favorites
+                        case 4: // Add to Favorites
                             libPrefs.edit().putString("title_" + currentPlayingFile, new File(currentPlayingFile).getName()).apply();
                             addToLibrary("favorites", currentPlayingFile);
                             Toast.makeText(MainActivity.this, "Track added to Favorites", Toast.LENGTH_SHORT).show();
                             announceAccessibility("Track added to favorites");
                             break;
-                        case 4: // Add to Playlist
+                        case 5: // Add to Playlist
                             libPrefs.edit().putString("title_" + currentPlayingFile, new File(currentPlayingFile).getName()).apply();
                             showPlaylistSelectionDialog(currentPlayingFile);
                             break;
-                        case 5: // Add to Book Shelf
+                        case 6: // Add to Book Shelf
                             libPrefs.edit().putString("title_" + currentPlayingFile, new File(currentPlayingFile).getName()).apply();
                             showBookShelfSelectionDialog(currentPlayingFile);
                             break;
-                        case 6: // Track Details
+                        case 7: // Track Details
                             showTimeDetails();
                             break;
                     }
@@ -2976,6 +3008,13 @@ public class MainActivity extends AppCompatActivity {
 
         long current = mediaPlayer.getCurrentPosition();
         long total = mediaPlayer.getDuration();
+        if (activeJukeboxTracks.size() > 1 && current >= 0) {
+            int jIdx = JukeboxTrackManager.getTrackIndexAtPosition(activeJukeboxTracks, current);
+            if (jIdx != lastReportedJukeboxTrackIdx && jIdx >= 0 && jIdx < activeJukeboxTracks.size()) {
+                lastReportedJukeboxTrackIdx = jIdx;
+                updateJukeboxTrackUI(jIdx);
+            }
+        }
         if (total > 0) {
             int progress = (int) ((current * 1000) / total);
             seekBarPlayback.setProgress(progress);
@@ -3036,6 +3075,15 @@ public class MainActivity extends AppCompatActivity {
         btnAutoPlayNextFolder.setContentDescription("Auto-Play Next Folder: " + (autoPlay ? "ON" : "OFF"));
         ThemeManager.ThemeItem theme = ThemeManager.getCurrentTheme(this);
         btnAutoPlayNextFolder.setBackgroundColor(autoPlay ? theme.primaryColor : theme.buttonColor);
+    }
+
+    private void updateAutoJukeboxToggleUI() {
+        if (btnAutoJukeboxToggle == null) return;
+        boolean enabled = JukeboxTrackManager.isAutoDetectEnabled(this);
+        btnAutoJukeboxToggle.setText("Auto Jukebox Split (Long Audio): " + (enabled ? "ON" : "OFF"));
+        btnAutoJukeboxToggle.setContentDescription("Auto Jukebox Split for long audio files: " + (enabled ? "ON" : "OFF"));
+        ThemeManager.ThemeItem theme = ThemeManager.getCurrentTheme(this);
+        btnAutoJukeboxToggle.setBackgroundColor(enabled ? theme.primaryColor : theme.buttonColor);
     }
 
     private void setupMediaSession() {
@@ -3145,7 +3193,12 @@ public class MainActivity extends AppCompatActivity {
         }
 
         String subtitle = "";
-        if (!currentZipName.isEmpty()) {
+        if (activeJukeboxTracks.size() > 1) {
+            int jIdx = JukeboxTrackManager.getTrackIndexAtPosition(activeJukeboxTracks, mediaPlayer.getCurrentPosition());
+            if (jIdx >= 0 && jIdx < activeJukeboxTracks.size()) {
+                subtitle = "Track " + (jIdx + 1) + "/" + activeJukeboxTracks.size() + " • " + activeJukeboxTracks.get(jIdx).title;
+            }
+        } else if (!currentZipName.isEmpty()) {
             subtitle = "Archive: " + currentZipName;
         } else if (!currentDriveFolderName.isEmpty()) {
             subtitle = "Google Drive: " + currentDriveFolderName;
@@ -3165,14 +3218,25 @@ public class MainActivity extends AppCompatActivity {
         }
         updateMediaSessionState(sessionState);
 
+        MediaSession.Token token = (mediaSession != null) ? mediaSession.getSessionToken() : null;
+        if (MediaNotificationService.isForegroundActive() || (!isPlaying && !isAppInForeground)) {
+            // Update existing foreground notification or paused background notification directly
+            // to avoid ForegroundServiceStartNotAllowedException on Android 12-17 when screen is off.
+            try {
+                MediaNotificationManager manager = new MediaNotificationManager(this);
+                manager.showNotificationDirectly(manager.buildNotification(token, rawTitle, subtitle, isPlaying));
+            } catch (Throwable ignored) {}
+            return;
+        }
+
         try {
             Intent notifIntent = new Intent(this, MediaNotificationService.class);
             notifIntent.setAction(MediaNotificationService.ACTION_UPDATE);
             notifIntent.putExtra(MediaNotificationService.EXTRA_TITLE, rawTitle);
             notifIntent.putExtra(MediaNotificationService.EXTRA_SUBTITLE, subtitle);
             notifIntent.putExtra(MediaNotificationService.EXTRA_IS_PLAYING, isPlaying);
-            if (mediaSession != null) {
-                notifIntent.putExtra(MediaNotificationService.EXTRA_TOKEN, mediaSession.getSessionToken());
+            if (token != null) {
+                notifIntent.putExtra(MediaNotificationService.EXTRA_TOKEN, token);
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -3180,28 +3244,26 @@ public class MainActivity extends AppCompatActivity {
             } else {
                 startService(notifIntent);
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             try {
                 MediaNotificationManager manager = new MediaNotificationManager(this);
                 manager.showNotificationDirectly(manager.buildNotification(
-                        mediaSession != null ? mediaSession.getSessionToken() : null,
+                        token,
                         rawTitle,
                         subtitle,
                         isPlaying
                 ));
-            } catch (Exception ignored) {}
+            } catch (Throwable ignored) {}
         }
     }
 
     public void dismissMediaNotification() {
         try {
-            Intent stopIntent = new Intent(this, MediaNotificationService.class);
-            stopIntent.setAction(MediaNotificationService.ACTION_STOP);
-            startService(stopIntent);
-        } catch (Exception ignored) {}
+            stopService(new Intent(this, MediaNotificationService.class));
+        } catch (Throwable ignored) {}
         try {
             new MediaNotificationManager(this).cancelNotification();
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
     }
 
     public void handleNotificationPlayPause() {
@@ -3555,8 +3617,15 @@ public class MainActivity extends AppCompatActivity {
                             return;
                         }
                     }
-                    currentPlayingFile = mediaItem.localConfiguration.uri.getPath();
-                    if (currentPlayingFile == null) currentPlayingFile = mediaItem.localConfiguration.uri.toString();
+                    if (mediaItem.localConfiguration.tag instanceof String) {
+                        currentPlayingFile = (String) mediaItem.localConfiguration.tag;
+                    } else if ("content".equals(mediaItem.localConfiguration.uri.getScheme())) {
+                        currentPlayingFile = mediaItem.localConfiguration.uri.toString();
+                    } else {
+                        currentPlayingFile = mediaItem.localConfiguration.uri.getPath();
+                        if (currentPlayingFile == null) currentPlayingFile = mediaItem.localConfiguration.uri.toString();
+                    }
+                    refreshActiveJukeboxTracksForCurrentFile();
 
                     String fileName = new File(currentPlayingFile).getName();
                     if (mediaItem.mediaMetadata != null && mediaItem.mediaMetadata.title != null) {
@@ -3659,12 +3728,21 @@ public class MainActivity extends AppCompatActivity {
                     if (AudioRoutingManager.getInstance().isAudioSeparationEnabled(MainActivity.this)) {
                         AudioRoutingManager.getInstance().ensureAudioSeparationStable();
                     }
+                    refreshActiveJukeboxTracksForCurrentFile();
+                    if (activeJukeboxTracks.size() > 1) {
+                        updateJukeboxTrackUI(Math.max(0, lastReportedJukeboxTrackIdx));
+                    }
+                    maybeTriggerBackgroundAutoJukeboxScan();
                     updatePlaybackProgressUI();
                     updateMediaNotification();
                 } else if (playbackState == Player.STATE_ENDED) {
                     memPrefs.edit().putInt(currentPlayingFile, 0).apply();
                     if (isSleepEndOfTrack) {
                         onSleepTimerTriggered();
+                        return;
+                    }
+
+                    if (isPlayingFromQueue && isPlayingQueueContainer && tryPlayNextFolderZip(false)) {
                         return;
                     }
 
@@ -3676,10 +3754,17 @@ public class MainActivity extends AppCompatActivity {
                         return;
                     }
 
+                    if (tryPlayNextFolderZip(true)) {
+                        return;
+                    }
+
                     if (bkPrefs.getBoolean("auto_play_next_folder", false) && playNextSiblingFolder()) {
                         return;
                     }
 
+                    isPlayingFromQueue = false;
+                    isPlayingQueueContainer = false;
+                    updateExoPlayerPlayMode();
                     updateMediaSessionState(PlaybackState.STATE_STOPPED);
                     if (btnPlay != null) {
                         btnPlay.setText("Play");
@@ -3748,6 +3833,12 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         if (mediaPlayer == null) return;
+        if (isPlayingFromQueue) {
+            // During queue playback, always finish current queued item/ZIP once so the next queue item starts cleanly
+            mediaPlayer.setRepeatMode(Player.REPEAT_MODE_OFF);
+            mediaPlayer.setShuffleModeEnabled(playMode == 3);
+            return;
+        }
         if (playMode == 0) {
             mediaPlayer.setRepeatMode(Player.REPEAT_MODE_OFF);
             mediaPlayer.setShuffleModeEnabled(false);
@@ -3804,6 +3895,7 @@ public class MainActivity extends AppCompatActivity {
                         showQueueItemActionDialog(which);
                     }
                 })
+                .setNeutralButton("Play Queue", (dialog, which) -> playNextQueueItem())
                 .setNegativeButton("Clear Queue", (dialog, which) -> {
                     playQueue.clear();
                     updateQueueButtonText();
@@ -3845,6 +3937,8 @@ public class MainActivity extends AppCompatActivity {
             savedZipName = currentZipName;
             savedDriveFolderUrl = currentDriveFolderUrl;
             savedDriveFolderName = currentDriveFolderName;
+            savedFolderZipPlaylist = new ArrayList<>(folderZipPlaylist);
+            savedFolderZipIndex = folderZipIndex;
             isPlayingFromQueue = true;
         }
     }
@@ -3854,6 +3948,8 @@ public class MainActivity extends AppCompatActivity {
             isPlayingFromQueue = false;
             savedFolderPlaylist = null;
             savedFolderNextIndex = -1;
+            savedFolderZipPlaylist = null;
+            savedFolderZipIndex = -1;
             return false;
         }
 
@@ -3864,8 +3960,11 @@ public class MainActivity extends AppCompatActivity {
         String resumeZipTitle = savedZipName;
         String resumeDriveUrl = savedDriveFolderUrl;
         String resumeDriveTitle = savedDriveFolderName;
+        List<File> resumeZips = (savedFolderZipPlaylist != null) ? new ArrayList<>(savedFolderZipPlaylist) : new ArrayList<>();
+        int resumeZipIdx = savedFolderZipIndex;
 
         isPlayingFromQueue = false;
+        isPlayingQueueContainer = false;
         savedFolderPlaylist = null;
         savedFolderNextIndex = -1;
         savedFolderDir = null;
@@ -3873,14 +3972,27 @@ public class MainActivity extends AppCompatActivity {
         savedZipName = null;
         savedDriveFolderUrl = null;
         savedDriveFolderName = null;
+        savedFolderZipPlaylist = null;
+        savedFolderZipIndex = -1;
 
         if (resumeIdx < 0 || resumeIdx >= resumeList.size()) {
+            if (!resumeZips.isEmpty() && resumeZipIdx + 1 < resumeZips.size()) {
+                folderZipPlaylist.clear();
+                folderZipPlaylist.addAll(resumeZips);
+                folderZipIndex = resumeZipIdx;
+                folderZipPreserveQueue = false;
+                return tryPlayNextFolderZip(false);
+            }
             announceAccessibility("Queue finished. Folder playback ended.");
             return false;
         }
 
         currentAudioList.clear();
         currentAudioList.addAll(resumeList);
+        folderZipPlaylist.clear();
+        folderZipPlaylist.addAll(resumeZips);
+        folderZipIndex = resumeZipIdx;
+        folderZipPreserveQueue = false;
         if (resumeDir != null) currentDir = resumeDir;
         if (resumeZipPath != null && !resumeZipPath.isEmpty()) {
             isBrowsingZip = true;
@@ -3900,7 +4012,7 @@ public class MainActivity extends AppCompatActivity {
 
         isInternalQueuePlayback = true;
         try {
-            executePlayAudioFile(nextTrack);
+            executePlayAudioFile(nextTrack, -1L, false, !folderZipPlaylist.isEmpty());
         } finally {
             isInternalQueuePlayback = false;
         }
@@ -3910,18 +4022,29 @@ public class MainActivity extends AppCompatActivity {
     private void playQueueItemDirectly(QueueItem item) {
         if (item == null) return;
         isInternalQueuePlayback = true;
+        isPlayingFromQueue = true;
+        clearFolderZipPlaylist();
         try {
             if (item.type == QueueItem.TYPE_TRACK) {
+                isPlayingQueueContainer = false;
+                currentZipName = "";
+                currentZipFilePath = "";
+                isBrowsingZip = false;
                 announceAccessibility("Playing from queue: " + item.title);
                 currentAudioList.clear();
                 currentAudioList.add(item.path);
-                executePlayAudioFile(item.path);
+                executePlayAudioFile(item.path, 0L, true);
             } else if (item.type == QueueItem.TYPE_FOLDER) {
+                isPlayingQueueContainer = true;
+                currentZipName = "";
+                currentZipFilePath = "";
+                isBrowsingZip = false;
                 announceAccessibility("Playing folder from queue: " + item.title);
-                playFolderTracks(new File(item.path), 0);
+                playFolderTracks(new File(item.path), 0, true);
             } else if (item.type == QueueItem.TYPE_ZIP) {
+                isPlayingQueueContainer = true;
                 announceAccessibility("Playing ZIP from queue: " + item.title);
-                playZipFile(new File(item.path), 0);
+                playZipFile(new File(item.path), 0, true);
             }
         } finally {
             isInternalQueuePlayback = false;
@@ -3951,13 +4074,57 @@ public class MainActivity extends AppCompatActivity {
         return audioFiles;
     }
 
+    private void clearFolderZipPlaylist() {
+        folderZipPlaylist.clear();
+        folderZipIndex = -1;
+        folderZipPreserveQueue = false;
+    }
+
+    private boolean tryPlayNextFolderZip(boolean includeSiblingDiscovery) {
+        if (!folderZipPlaylist.isEmpty()) {
+            int nextZipIdx = folderZipIndex + 1;
+            if (nextZipIdx >= 0 && nextZipIdx < folderZipPlaylist.size()) {
+                folderZipIndex = nextZipIdx;
+                File nextZip = folderZipPlaylist.get(nextZipIdx);
+                boolean keepQueue = folderZipPreserveQueue || isPlayingFromQueue;
+                announceAccessibility("Playing ZIP " + (nextZipIdx + 1) + " of " + folderZipPlaylist.size() + ": " + nextZip.getName());
+                if (isAppInForeground) {
+                    Toast.makeText(this, "Next ZIP (" + (nextZipIdx + 1) + "/" + folderZipPlaylist.size() + "): " + nextZip.getName(), Toast.LENGTH_SHORT).show();
+                }
+                playZipFile(nextZip, 0, keepQueue, true);
+                return true;
+            }
+            clearFolderZipPlaylist();
+        }
+        if (includeSiblingDiscovery && currentZipFilePath != null && !currentZipFilePath.isEmpty()) {
+            File nextSiblingZip = ZipMediaManager.findNextZipInFolder(new File(currentZipFilePath));
+            if (nextSiblingZip != null) {
+                announceAccessibility("Playing next archive in folder: " + nextSiblingZip.getName());
+                if (isAppInForeground) {
+                    Toast.makeText(this, "Next ZIP: " + nextSiblingZip.getName(), Toast.LENGTH_SHORT).show();
+                }
+                playZipFile(nextSiblingZip, 0, false, false);
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void playFolderTracks(File folder, int startIndex) {
+        playFolderTracks(folder, startIndex, false);
+    }
+
+    private void playFolderTracks(File folder, int startIndex, boolean fromQueue) {
         if (folder == null || !folder.exists() || !folder.isDirectory()) {
             announceAccessibility("Folder not found");
+            if (fromQueue) playNextQueueItem();
             return;
         }
-        if (!isInternalQueuePlayback) {
+        clearFolderZipPlaylist();
+        boolean preserveQueue = fromQueue || isInternalQueuePlayback;
+        if (!preserveQueue) {
             isPlayingFromQueue = false;
+            isPlayingQueueContainer = false;
             savedFolderPlaylist = null;
             savedFolderNextIndex = -1;
             savedFolderDir = null;
@@ -3965,20 +4132,57 @@ public class MainActivity extends AppCompatActivity {
             savedZipName = null;
             savedDriveFolderUrl = null;
             savedDriveFolderName = null;
+            savedFolderZipPlaylist = null;
+            savedFolderZipIndex = -1;
+        } else {
+            isPlayingFromQueue = true;
+            isPlayingQueueContainer = true;
         }
         List<File> audioFiles = getAudioFilesInFolder(folder);
+        List<File> zipFiles = ZipMediaManager.getZipFilesInFolder(folder);
         if (audioFiles.isEmpty()) {
-            announceAccessibility("No audio tracks found in " + folder.getName());
+            collectAudioFilesRecursive(folder, audioFiles);
+        }
+        if (zipFiles.isEmpty()) {
+            ZipMediaManager.collectZipFilesRecursive(folder, zipFiles);
+        }
+        if (audioFiles.isEmpty() && zipFiles.isEmpty()) {
+            announceAccessibility("No audio tracks or ZIP archives found in " + folder.getName());
+            if (fromQueue) playNextQueueItem();
+            return;
+        }
+        currentDir = folder.getAbsolutePath();
+        loadDirectory(currentDir);
+        if (!zipFiles.isEmpty()) {
+            folderZipPlaylist.addAll(zipFiles);
+            folderZipPreserveQueue = preserveQueue;
+        }
+        if (audioFiles.isEmpty()) {
+            folderZipIndex = 0;
+            playZipFile(folderZipPlaylist.get(0), 0, preserveQueue, true);
             return;
         }
         currentAudioList.clear();
         for (File f : audioFiles) {
             currentAudioList.add(f.getAbsolutePath());
         }
-        currentDir = folder.getAbsolutePath();
-        loadDirectory(currentDir);
         int idx = (startIndex >= 0 && startIndex < audioFiles.size()) ? startIndex : 0;
-        executePlayAudioFile(audioFiles.get(idx).getAbsolutePath());
+        executePlayAudioFile(audioFiles.get(idx).getAbsolutePath(), preserveQueue ? 0L : -1L, preserveQueue, !folderZipPlaylist.isEmpty());
+    }
+
+    private void collectAudioFilesRecursive(File dir, List<File> out) {
+        if (dir == null || !dir.exists() || !dir.isDirectory()) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        java.util.Arrays.sort(files, (f1, f2) -> ZipMediaManager.NATURAL_ORDER_COMPARATOR.compare(f1.getName(), f2.getName()));
+        for (File f : files) {
+            if (f.isHidden()) continue;
+            if (f.isDirectory()) {
+                collectAudioFilesRecursive(f, out);
+            } else if (ZipMediaManager.isAudioFile(f.getName())) {
+                out.add(f);
+            }
+        }
     }
 
     private File getCurrentActiveFolderContainer() {
@@ -4992,6 +5196,8 @@ public class MainActivity extends AppCompatActivity {
         } else if (libraryMode == 0) { // History
             if (historyFilterMode == 1) { // Folders
                 info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                        R.id.action_play_this_folder, "Play this folder"));
+                info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                         R.id.action_file_play, "Open Folder"));
                 info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                         R.id.action_file_schedule_play, "Schedule Play"));
@@ -5033,8 +5239,14 @@ public class MainActivity extends AppCompatActivity {
                         R.id.action_show_file_options, "More options"));
             }
         } else if (libraryMode == 1) { // Favorites
+            if (p != null && new File(p).isDirectory()) {
+                info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                        R.id.action_play_this_folder, "Play this folder"));
+            }
             info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                     R.id.action_file_play, "Play Now"));
+            info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                    R.id.action_file_jukebox, "Jukebox Tracks (Split by Silence)"));
             info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                     R.id.action_file_schedule_play, "Schedule Play"));
             info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
@@ -5050,8 +5262,14 @@ public class MainActivity extends AppCompatActivity {
             info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                     R.id.action_show_file_options, "More options"));
         } else if (libraryMode == 5) { // Book Shelf
+            if (p != null && new File(p).isDirectory()) {
+                info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                        R.id.action_play_this_folder, "Play this folder"));
+            }
             info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                     R.id.action_file_play, "Play Now"));
+            info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                    R.id.action_file_jukebox, "Jukebox Tracks (Split by Silence)"));
             info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                     R.id.action_file_schedule_play, "Schedule Play"));
             info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
@@ -5069,6 +5287,8 @@ public class MainActivity extends AppCompatActivity {
         } else { // Playlist
             info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                     R.id.action_file_play, "Play Now"));
+            info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                    R.id.action_file_jukebox, "Jukebox Tracks (Split by Silence)"));
             info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                     R.id.action_file_schedule_play, "Schedule Play"));
             info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
@@ -5119,7 +5339,15 @@ public class MainActivity extends AppCompatActivity {
             return false;
         }
 
-        if (action == R.id.action_file_play) {
+        if (action == R.id.action_play_this_folder) {
+            File dir = new File(path);
+            if (dir.isDirectory()) {
+                switchTab(1);
+                playFolderTracks(dir, 0, false);
+                return true;
+            }
+            return false;
+        } else if (action == R.id.action_file_play) {
             if (libraryMode == 0 && historyFilterMode == 2) {
                 currentPlaylistName = path;
                 libraryMode = 3;
@@ -5246,6 +5474,7 @@ public class MainActivity extends AppCompatActivity {
         } else {
             List<String> optionsList = new ArrayList<>();
             if (libraryMode == 0 && historyFilterMode == 1) { // History Folders
+                optionsList.add(" Play this folder");
                 optionsList.add(" Open Folder");
                 optionsList.add(" Schedule Play");
                 optionsList.add(" Add Folder to Queue");
@@ -5288,7 +5517,9 @@ public class MainActivity extends AppCompatActivity {
                     .setTitle(name)
                     .setItems(options, (dialog, which) -> {
                         String chosen = options[which];
-                        if (chosen.contains("Play Now") || chosen.contains("Open Folder") || chosen.contains("Open Playlist")) {
+                        if (chosen.contains("Play this folder")) {
+                            handleLibraryAccessibilityAction(position, R.id.action_play_this_folder);
+                        } else if (chosen.contains("Play Now") || chosen.contains("Open Folder") || chosen.contains("Open Playlist")) {
                             handleLibraryAccessibilityAction(position, R.id.action_file_play);
                         } else if (chosen.contains("Schedule Play")) {
                             handleLibraryAccessibilityAction(position, R.id.action_file_schedule_play);
@@ -5376,6 +5607,8 @@ public class MainActivity extends AppCompatActivity {
                 if (p.equals(path)) { isPinned = true; break; }
             }
             info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                    R.id.action_play_this_folder, "Play this folder"));
+            info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                     R.id.action_file_pin, isPinned ? "Unpin Folder" : "Pin Folder to Top"));
             info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                     R.id.action_file_schedule_play, "Schedule Play"));
@@ -5430,6 +5663,8 @@ public class MainActivity extends AppCompatActivity {
         } else {
             info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                     R.id.action_file_play, "Play Now"));
+            info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                    R.id.action_file_jukebox, "Jukebox Tracks (Split by Silence)"));
             info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
                     R.id.action_file_schedule_play, "Schedule Play"));
             info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
@@ -5514,7 +5749,15 @@ public class MainActivity extends AppCompatActivity {
         }
 
         File f = new File(path);
-        if (action == R.id.action_file_schedule_play) {
+        if (action == R.id.action_play_this_folder) {
+            if (f.isDirectory()) {
+                playFolderTracks(f, 0, false);
+            }
+            return true;
+        } else if (action == R.id.action_file_jukebox) {
+            showJukeboxTracksDialog(path);
+            return true;
+        } else if (action == R.id.action_file_schedule_play) {
             showSchedulePlayDialog(path, f.getName(), f.isDirectory(), ZipMediaManager.isZipFile(f.getName()));
             return true;
         } else if (action == R.id.action_file_pin) {
@@ -5675,6 +5918,7 @@ public class MainActivity extends AppCompatActivity {
             final boolean currentlyPinned = isPinned;
 
             String[] options = {
+                    "Play this folder",
                     currentlyPinned ? "Unpin Folder" : "Pin Folder to Top",
                     "Schedule Play",
                     "View Bookmarks",
@@ -5690,7 +5934,9 @@ public class MainActivity extends AppCompatActivity {
                     .setTitle("Folder: " + f.getName())
                     .setItems(options, (dialog, which) -> {
                         String opt = options[which];
-                        if ("Schedule Play".equals(opt)) {
+                        if ("Play this folder".equals(opt)) {
+                            handleFileAccessibilityAction(position, R.id.action_play_this_folder);
+                        } else if ("Schedule Play".equals(opt)) {
                             handleFileAccessibilityAction(position, R.id.action_file_schedule_play);
                         } else if ("View Bookmarks".equals(opt)) {
                             showBookmarksDialogForScope(path, false, f.getName());
@@ -5757,6 +6003,7 @@ public class MainActivity extends AppCompatActivity {
         } else {
             String[] options = {
                     "Play Now",
+                    "Jukebox Tracks (Split by Silence)",
                     "Schedule Play",
                     "View Bookmarks",
                     "Add to Queue",
@@ -5773,6 +6020,8 @@ public class MainActivity extends AppCompatActivity {
                         String opt = options[which];
                         if ("Play Now".equals(opt)) {
                             handleFileAccessibilityAction(position, R.id.action_file_play);
+                        } else if ("Jukebox Tracks (Split by Silence)".equals(opt)) {
+                            handleFileAccessibilityAction(position, R.id.action_file_jukebox);
                         } else if ("Schedule Play".equals(opt)) {
                             handleFileAccessibilityAction(position, R.id.action_file_schedule_play);
                         } else if ("View Bookmarks".equals(opt)) {
@@ -6392,6 +6641,21 @@ public class MainActivity extends AppCompatActivity {
             });
         }
 
+        if (btnAutoJukeboxToggle != null) {
+            btnAutoJukeboxToggle.setOnClickListener(v -> {
+                boolean current = JukeboxTrackManager.isAutoDetectEnabled(this);
+                boolean updated = !current;
+                JukeboxTrackManager.setAutoDetectEnabled(this, updated);
+                updateAutoJukeboxToggleUI();
+                String msg = updated ? "Auto Jukebox Split enabled for long audio files" : "Auto Jukebox Split disabled";
+                announceAccessibility(msg);
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                if (updated) {
+                    maybeTriggerBackgroundAutoJukeboxScan();
+                }
+            });
+        }
+
         if (btnClearZipCache != null) {
             btnClearZipCache.setOnClickListener(v -> {
                 long size = ZipMediaManager.getZipCacheSize(this);
@@ -6702,6 +6966,57 @@ public class MainActivity extends AppCompatActivity {
                 announceAccessibility("Repeat turned off");
             }
         });
+
+        if (btnJukebox != null) {
+            btnJukebox.setContentDescription("Jukebox tracks: split long audio by silence into separate tracks");
+            btnJukebox.setOnClickListener(v -> showJukeboxTracksDialog(currentPlayingFile));
+            btnJukebox.setOnLongClickListener(v -> {
+                if (currentPlayingFile != null && !currentPlayingFile.isEmpty()) {
+                    showSensitivityScanDialog(currentPlayingFile);
+                } else {
+                    Toast.makeText(this, "Play an audio file first", Toast.LENGTH_SHORT).show();
+                }
+                return true;
+            });
+            ViewCompat.setAccessibilityDelegate(btnJukebox, new AccessibilityDelegateCompat() {
+                @Override
+                public void onInitializeAccessibilityNodeInfo(@NonNull View host, @NonNull AccessibilityNodeInfoCompat info) {
+                    super.onInitializeAccessibilityNodeInfo(host, info);
+                    info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                            R.id.action_jukebox_open, "Open Jukebox tracks list"));
+                    info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                            R.id.action_jukebox_scan, "Scan audio for silence gaps"));
+                    info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                            R.id.action_jukebox_add_split, "Add Jukebox track split at current position"));
+                    info.addAction(new AccessibilityNodeInfoCompat.AccessibilityActionCompat(
+                            R.id.action_jukebox_clear, "Clear Jukebox track splits"));
+                }
+
+                @Override
+                public boolean performAccessibilityAction(@NonNull View host, int action, Bundle args) {
+                    if (action == R.id.action_jukebox_open) {
+                        showJukeboxTracksDialog(currentPlayingFile);
+                        return true;
+                    } else if (action == R.id.action_jukebox_scan) {
+                        if (currentPlayingFile != null && !currentPlayingFile.isEmpty()) {
+                            showSensitivityScanDialog(currentPlayingFile);
+                        }
+                        return true;
+                    } else if (action == R.id.action_jukebox_add_split) {
+                        addManualSplitAtCurrentPosition();
+                        return true;
+                    } else if (action == R.id.action_jukebox_clear) {
+                        if (currentPlayingFile != null && !currentPlayingFile.isEmpty()) {
+                            JukeboxTrackManager.clearTracks(MainActivity.this, currentPlayingFile);
+                            refreshActiveJukeboxTracksForCurrentFile();
+                            announceAccessibility("Jukebox tracks cleared");
+                        }
+                        return true;
+                    }
+                    return super.performAccessibilityAction(host, action, args);
+                }
+            });
+        }
 
         btnBookmark.setContentDescription("Bookmark");
         btnBookmark.setOnClickListener(v -> showBookmarksDialog());
@@ -7041,7 +7356,10 @@ public class MainActivity extends AppCompatActivity {
                             mediaPlayer.pause();
                             mediaPlayer.seekTo(0);
                             saveCurrentPosition();
-                            updateMediaSessionState(PlaybackState.STATE_STOPPED);
+                            isPlayingFromQueue = false;
+                    isPlayingQueueContainer = false;
+                    updateExoPlayerPlayMode();
+                    updateMediaSessionState(PlaybackState.STATE_STOPPED);
                             btnPlay.setText("Play");
                             announceAccessibility("Stopped playback");
                         }
@@ -7116,9 +7434,16 @@ public class MainActivity extends AppCompatActivity {
                         return true;
                     } else if (action == R.id.action_nav_restart_track) {
                         if (mediaPlayer != null) {
-                            mediaPlayer.seekTo(0);
+                            long restartMs = 0;
+                            if (activeJukeboxTracks.size() > 1) {
+                                int jIdx = JukeboxTrackManager.getTrackIndexAtPosition(activeJukeboxTracks, mediaPlayer.getCurrentPosition());
+                                if (jIdx >= 0 && jIdx < activeJukeboxTracks.size()) {
+                                    restartMs = activeJukeboxTracks.get(jIdx).startMs;
+                                }
+                            }
+                            mediaPlayer.seekTo(restartMs);
                             mediaPlayer.play();
-                            announceAccessibility("Playing from beginning");
+                            announceAccessibility("Playing from beginning of track");
                         }
                         return true;
                     } else if (action == R.id.action_nav_rwd_30) {
@@ -8661,6 +8986,44 @@ public class MainActivity extends AppCompatActivity {
         });
 
         btnNext.setOnClickListener(v -> {
+            if (mediaPlayer != null && activeJukeboxTracks.size() > 1) {
+                long pos = mediaPlayer.getCurrentPosition();
+                int curIdx = JukeboxTrackManager.getTrackIndexAtPosition(activeJukeboxTracks, pos);
+                if (curIdx >= 0 && curIdx < activeJukeboxTracks.size() - 1) {
+                    jumpToJukeboxTrack(curIdx + 1, true);
+                    return;
+                }
+            }
+
+            if (isPlayingFromQueue && isPlayingQueueContainer && mediaPlayer != null && mediaPlayer.hasNextMediaItem()) {
+                // Currently playing a multi-track ZIP or Folder from Queue: finish all tracks in it first
+                if (mediaPlayer.isPlaying() && currentFadeMultiplier > 0) {
+                    fadeAudio(-1f, 0.0f, 250, () -> {
+                        long delay = gapValues[currentGapIndex];
+                        Runnable switchTrack = () -> {
+                            if (mediaPlayer != null) {
+                                mediaPlayer.setVolume(0f);
+                                mediaPlayer.seekToNextMediaItem();
+                                handler.postDelayed(() -> fadeAudio(0.0f, 1.0f, 400, null), 60);
+                            }
+                        };
+                        if (delay > 0) {
+                            handler.postDelayed(switchTrack, delay);
+                        } else {
+                            switchTrack.run();
+                        }
+                    });
+                } else {
+                    mediaPlayer.seekToNextMediaItem();
+                    mediaPlayer.setVolume(1.0f);
+                }
+                return;
+            }
+
+            if (isPlayingFromQueue && isPlayingQueueContainer && tryPlayNextFolderZip(false)) {
+                return;
+            }
+
             if (!playQueue.isEmpty()) {
                 if (!isPlayingFromQueue) {
                     int nextTrackIdx = (mediaPlayer != null) ? mediaPlayer.getCurrentMediaItemIndex() + 1 : -1;
@@ -8679,6 +9042,14 @@ public class MainActivity extends AppCompatActivity {
             }
 
             if (isPlayingFromQueue && playQueue.isEmpty()) {
+                if (isPlayingQueueContainer && mediaPlayer != null && mediaPlayer.hasNextMediaItem()) {
+                    mediaPlayer.seekToNextMediaItem();
+                    mediaPlayer.setVolume(1.0f);
+                    return;
+                }
+                if (isPlayingQueueContainer && tryPlayNextFolderZip(false)) {
+                    return;
+                }
                 if (resumeSavedFolderPlayback()) {
                     return;
                 }
@@ -8710,6 +9081,8 @@ public class MainActivity extends AppCompatActivity {
                     // Next queue item played
                 } else if (resumeSavedFolderPlayback()) {
                     // Resumed saved folder
+                } else if (tryPlayNextFolderZip(true)) {
+                    // Next ZIP in folder played
                 } else if (bkPrefs.getBoolean("auto_play_next_folder", false) && playNextSiblingFolder()) {
                     // Auto-played next folder
                 } else {
@@ -8719,6 +9092,21 @@ public class MainActivity extends AppCompatActivity {
         });
 
         btnPrev.setOnClickListener(v -> {
+            if (mediaPlayer != null && activeJukeboxTracks.size() > 1) {
+                long pos = mediaPlayer.getCurrentPosition();
+                int curIdx = JukeboxTrackManager.getTrackIndexAtPosition(activeJukeboxTracks, pos);
+                if (curIdx > 0) {
+                    jumpToJukeboxTrack(curIdx - 1, true);
+                    return;
+                } else if (curIdx == 0) {
+                    long trackStart = activeJukeboxTracks.get(0).startMs;
+                    if (pos - trackStart > 4000 || !mediaPlayer.hasPreviousMediaItem()) {
+                        jumpToJukeboxTrack(0, true);
+                        return;
+                    }
+                }
+            }
+
             if (mediaPlayer != null && mediaPlayer.hasPreviousMediaItem()) {
                 if (mediaPlayer.isPlaying() && currentFadeMultiplier > 0) {
                     fadeAudio(-1f, 0.0f, 250, () -> {
@@ -9679,14 +10067,27 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void executePlayAudioFile(String path) {
-        executePlayAudioFile(path, -1);
+        executePlayAudioFile(path, -1, false, false);
     }
 
     private void executePlayAudioFile(String path, long targetSeekMs) {
+        executePlayAudioFile(path, targetSeekMs, false, false);
+    }
+
+    private void executePlayAudioFile(String path, long targetSeekMs, boolean fromQueue) {
+        executePlayAudioFile(path, targetSeekMs, fromQueue, false);
+    }
+
+    private void executePlayAudioFile(String path, long targetSeekMs, boolean fromQueue, boolean keepFolderZipPlaylist) {
         try {
             saveCurrentPosition();
-            if (!isInternalQueuePlayback) {
+            if (!keepFolderZipPlaylist) {
+                clearFolderZipPlaylist();
+            }
+            boolean preserveQueue = fromQueue || isInternalQueuePlayback;
+            if (!preserveQueue) {
                 isPlayingFromQueue = false;
+                isPlayingQueueContainer = false;
                 savedFolderPlaylist = null;
                 savedFolderNextIndex = -1;
                 savedFolderDir = null;
@@ -9694,8 +10095,10 @@ public class MainActivity extends AppCompatActivity {
                 savedZipName = null;
                 savedDriveFolderUrl = null;
                 savedDriveFolderName = null;
+            } else {
+                isPlayingFromQueue = true;
             }
-            if (!isBrowsingZip && !isBrowsingDrive) {
+            if (!isBrowsingZip && !isBrowsingDrive && !(preserveQueue && isPlayingQueueContainer && currentZipFilePath != null && !currentZipFilePath.isEmpty())) {
                 currentZipName = "";
                 currentZipFilePath = "";
                 currentDriveFolderName = "";
@@ -9720,10 +10123,13 @@ public class MainActivity extends AppCompatActivity {
                 String title = new File(p).getName();
                 mediaItems.add(new MediaItem.Builder()
                         .setUri(itemUri)
+                        .setTag(p)
                         .setMediaMetadata(new androidx.media3.common.MediaMetadata.Builder().setTitle(title).build())
                         .build());
             }
 
+            currentPlayingFile = path;
+            refreshActiveJukeboxTracksForCurrentFile();
             mediaPlayer.stop();
             mediaPlayer.clearMediaItems();
             mediaPlayer.setMediaItems(mediaItems, startIndex, C.TIME_UNSET);
@@ -9896,6 +10302,17 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void playZipFile(File zipFile, int startTrackIndex) {
+        playZipFile(zipFile, startTrackIndex, false, false);
+    }
+
+    private void playZipFile(File zipFile, int startTrackIndex, boolean fromQueue) {
+        playZipFile(zipFile, startTrackIndex, fromQueue, false);
+    }
+
+    private void playZipFile(File zipFile, int startTrackIndex, boolean fromQueue, boolean keepFolderZipPlaylist) {
+        if (!keepFolderZipPlaylist) {
+            clearFolderZipPlaylist();
+        }
         File cacheDir = ZipMediaManager.getCacheDirForZip(this, zipFile);
         if (!ZipMediaManager.isZipAlreadyExtracted(cacheDir)) {
             File alt = ZipMediaManager.findExtractedCacheDir(this, zipFile.getAbsolutePath());
@@ -9904,44 +10321,92 @@ public class MainActivity extends AppCompatActivity {
         if (ZipMediaManager.isZipAlreadyExtracted(cacheDir)) {
             List<File> tracks = ZipMediaManager.getExtractedAudioTracks(cacheDir);
             if (!tracks.isEmpty()) {
-                playZipTracks(zipFile.getName(), zipFile.getAbsolutePath(), tracks, startTrackIndex);
+                playZipTracks(zipFile.getName(), zipFile.getAbsolutePath(), tracks, startTrackIndex, fromQueue ? 0L : -1L, fromQueue);
                 return;
             }
         }
 
-        AlertDialog progressDialog = createExtractionProgressDialog(zipFile.getName());
-        progressDialog.show();
+        final AlertDialog progressDialog;
+        if (isAppInForeground && !isFinishing() && !isDestroyed()) {
+            AlertDialog dlg = null;
+            try {
+                dlg = createExtractionProgressDialog(zipFile.getName());
+                dlg.show();
+            } catch (Exception ignored) {
+                dlg = null;
+            }
+            progressDialog = dlg;
+        } else {
+            progressDialog = null;
+        }
+
+        PowerManager.WakeLock extractWakeLock = null;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                extractWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "KTSMediaPlayer:ZipExtractWakeLock");
+                extractWakeLock.acquire(120000L);
+            }
+        } catch (Exception ignored) {}
+        final PowerManager.WakeLock heldExtractWakeLock = extractWakeLock;
+
         announceAccessibility("Extracting ZIP archive " + zipFile.getName() + ". Please wait.");
 
         ZipMediaManager.extractZipAsync(this, zipFile, new ZipMediaManager.ExtractionCallback() {
             @Override
             public void onProgress(int currentTrack, int totalTracks, String trackName) {
-                if (progressDialog.isShowing()) {
-                    TextView tvMsg = progressDialog.findViewById(android.R.id.message);
-                    if (tvMsg != null) {
-                        tvMsg.setText(totalTracks > 0 ?
-                                "Extracting (" + currentTrack + "/" + totalTracks + "): " + trackName :
-                                "Extracting track " + currentTrack + ": " + trackName);
-                    }
+                if (progressDialog != null && !isFinishing() && !isDestroyed()) {
+                    try {
+                        if (progressDialog.isShowing()) {
+                            TextView tvMsg = progressDialog.findViewById(android.R.id.message);
+                            if (tvMsg != null) {
+                                tvMsg.setText(totalTracks > 0 ?
+                                        "Extracting (" + currentTrack + "/" + totalTracks + "): " + trackName :
+                                        "Extracting track " + currentTrack + ": " + trackName);
+                            }
+                        }
+                    } catch (Exception ignored) {}
                 }
             }
 
             @Override
             public void onSuccess(File cacheDir, List<File> audioTracks) {
-                if (progressDialog.isShowing()) {
-                    progressDialog.dismiss();
+                try {
+                    if (heldExtractWakeLock != null && heldExtractWakeLock.isHeld()) {
+                        heldExtractWakeLock.release();
+                    }
+                } catch (Exception ignored) {}
+                if (progressDialog != null) {
+                    try {
+                        if (progressDialog.isShowing()) progressDialog.dismiss();
+                    } catch (Exception ignored) {}
                 }
+                if (isFinishing() || isDestroyed()) return;
                 updateZipCacheUI();
-                playZipTracks(zipFile.getName(), zipFile.getAbsolutePath(), audioTracks, startTrackIndex);
+                playZipTracks(zipFile.getName(), zipFile.getAbsolutePath(), audioTracks, startTrackIndex, fromQueue ? 0L : -1L, fromQueue);
             }
 
             @Override
             public void onError(String errorMessage) {
-                if (progressDialog.isShowing()) {
-                    progressDialog.dismiss();
+                try {
+                    if (heldExtractWakeLock != null && heldExtractWakeLock.isHeld()) {
+                        heldExtractWakeLock.release();
+                    }
+                } catch (Exception ignored) {}
+                if (progressDialog != null) {
+                    try {
+                        if (progressDialog.isShowing()) progressDialog.dismiss();
+                    } catch (Exception ignored) {}
                 }
+                if (isFinishing() || isDestroyed()) return;
                 Toast.makeText(MainActivity.this, errorMessage, Toast.LENGTH_LONG).show();
                 announceAccessibility(errorMessage);
+                if (keepFolderZipPlaylist && tryPlayNextFolderZip(false)) {
+                    return;
+                }
+                if (fromQueue) {
+                    playNextQueueItem();
+                }
             }
         });
     }
@@ -10008,26 +10473,32 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void playZipTracks(String zipName, String zipPath, List<File> tracks, int startIndex) {
-        playZipTracks(zipName, zipPath, tracks, startIndex, -1);
+        playZipTracks(zipName, zipPath, tracks, startIndex, -1, false);
     }
 
     private void playZipTracks(String zipName, String zipPath, List<File> tracks, int startIndex, long targetSeekMs) {
+        playZipTracks(zipName, zipPath, tracks, startIndex, targetSeekMs, false);
+    }
+
+    private void playZipTracks(String zipName, String zipPath, List<File> tracks, int startIndex, long targetSeekMs, boolean fromQueue) {
         if (mediaPlayer != null && mediaPlayer.isPlaying() && currentFadeMultiplier > 0) {
-            fadeAudio(-1f, 0.0f, 200, () -> executePlayZipTracks(zipName, zipPath, tracks, startIndex, targetSeekMs));
+            fadeAudio(-1f, 0.0f, 200, () -> executePlayZipTracks(zipName, zipPath, tracks, startIndex, targetSeekMs, fromQueue));
         } else {
-            executePlayZipTracks(zipName, zipPath, tracks, startIndex, targetSeekMs);
+            executePlayZipTracks(zipName, zipPath, tracks, startIndex, targetSeekMs, fromQueue);
         }
     }
 
     private void executePlayZipTracks(String zipName, String zipPath, List<File> tracks, int startIndex) {
-        executePlayZipTracks(zipName, zipPath, tracks, startIndex, -1);
+        executePlayZipTracks(zipName, zipPath, tracks, startIndex, -1, false);
     }
 
-    private void executePlayZipTracks(String zipName, String zipPath, List<File> tracks, int startIndex, long targetSeekMs) {
+    private void executePlayZipTracks(String zipName, String zipPath, List<File> tracks, int startIndex, long targetSeekMs, boolean fromQueue) {
         try {
             saveCurrentPosition();
-            if (!isInternalQueuePlayback) {
+            boolean preserveQueue = fromQueue || isInternalQueuePlayback;
+            if (!preserveQueue) {
                 isPlayingFromQueue = false;
+                isPlayingQueueContainer = false;
                 savedFolderPlaylist = null;
                 savedFolderNextIndex = -1;
                 savedFolderDir = null;
@@ -10035,6 +10506,9 @@ public class MainActivity extends AppCompatActivity {
                 savedZipName = null;
                 savedDriveFolderUrl = null;
                 savedDriveFolderName = null;
+            } else {
+                isPlayingFromQueue = true;
+                isPlayingQueueContainer = true;
             }
             currentZipName = zipName;
             currentZipFilePath = zipPath;
@@ -10054,7 +10528,11 @@ public class MainActivity extends AppCompatActivity {
             List<MediaItem> mediaItems = new ArrayList<>();
             for (File t : tracks) {
                 currentAudioList.add(t.getAbsolutePath());
-                mediaItems.add(MediaItem.fromUri(Uri.fromFile(t)));
+                mediaItems.add(new MediaItem.Builder()
+                        .setUri(Uri.fromFile(t))
+                        .setTag(t.getAbsolutePath())
+                        .setMediaMetadata(new androidx.media3.common.MediaMetadata.Builder().setTitle(t.getName()).build())
+                        .build());
             }
 
             int finalIndex = startIndex;
@@ -11155,6 +11633,7 @@ public class MainActivity extends AppCompatActivity {
         if (btnSpeed != null) btnSpeed.setBackgroundColor(theme.buttonColor);
         if (btnJump != null) btnJump.setBackgroundColor(theme.buttonColor);
         if (btnLoop != null) btnLoop.setBackgroundColor(theme.buttonColor);
+        updateJukeboxButtonUI();
         if (btnBookmark != null) btnBookmark.setBackgroundColor(theme.buttonColor);
         if (btnSliderStepSetting != null) btnSliderStepSetting.setBackgroundColor(theme.buttonColor);
 
@@ -11205,6 +11684,7 @@ public class MainActivity extends AppCompatActivity {
         updateBgPlaybackToggleUI();
         updateFilterMediaFoldersToggleUI();
         updateAutoPlayNextFolderUI();
+        updateAutoJukeboxToggleUI();
         updateVolShortcutsMasterToggleUI();
         updateScreenOffVolToggleUI();
         updateAudioSeparationButtonUI();
@@ -11236,6 +11716,430 @@ public class MainActivity extends AppCompatActivity {
         return (int) (dp * getResources().getDisplayMetrics().density + 0.5f);
     }
 
+    private void refreshActiveJukeboxTracksForCurrentFile() {
+        activeJukeboxTracks.clear();
+        lastReportedJukeboxTrackIdx = -1;
+        if (currentPlayingFile != null && !currentPlayingFile.isEmpty()) {
+            List<JukeboxTrackManager.JukeboxTrack> saved = JukeboxTrackManager.getSavedTracks(this, currentPlayingFile);
+            if (saved != null && saved.size() > 1) {
+                activeJukeboxTracks.addAll(saved);
+                if (mediaPlayer != null) {
+                    lastReportedJukeboxTrackIdx = JukeboxTrackManager.getTrackIndexAtPosition(activeJukeboxTracks, mediaPlayer.getCurrentPosition());
+                }
+            }
+        }
+        updateJukeboxButtonUI();
+    }
+
+    private void updateJukeboxButtonUI() {
+        if (btnJukebox == null) return;
+        ThemeManager.ThemeItem theme = ThemeManager.getCurrentTheme(this);
+        if (activeJukeboxTracks.size() > 1) {
+            int idx = (mediaPlayer != null)
+                    ? JukeboxTrackManager.getTrackIndexAtPosition(activeJukeboxTracks, mediaPlayer.getCurrentPosition())
+                    : 0;
+            if (idx < 0) idx = 0;
+            String label = "Jukebox " + (idx + 1) + "/" + activeJukeboxTracks.size();
+            btnJukebox.setText(label);
+            btnJukebox.setContentDescription("Jukebox mode active: track " + (idx + 1) + " of " + activeJukeboxTracks.size() + ". Double tap to open track list.");
+            btnJukebox.setBackgroundColor(theme.primaryColor);
+        } else {
+            btnJukebox.setText("Jukebox");
+            btnJukebox.setContentDescription("Jukebox tracks: split long audio by silence into separate tracks");
+            btnJukebox.setBackgroundColor(theme.buttonColor);
+        }
+    }
+
+    private void updateJukeboxTrackUI(int jIdx) {
+        updateJukeboxButtonUI();
+        if (jIdx < 0 || jIdx >= activeJukeboxTracks.size()) return;
+        JukeboxTrackManager.JukeboxTrack jt = activeJukeboxTracks.get(jIdx);
+        String trackLine = "Jukebox " + (jIdx + 1) + "/" + activeJukeboxTracks.size() + ": " + jt.title + " (" + formatTime(jt.startMs) + ")";
+        if (tvNowPlayingArtistAlbum != null) {
+            tvNowPlayingArtistAlbum.setText(trackLine);
+            tvNowPlayingArtistAlbum.setVisibility(View.VISIBLE);
+        }
+        if (cardNowPlaying != null && tvNowPlaying != null) {
+            cardNowPlaying.setContentDescription("Now Playing: " + tvNowPlaying.getText() + ", " + trackLine + ". Double tap for options.");
+        }
+        updateMediaNotification();
+    }
+
+    private void maybeTriggerBackgroundAutoJukeboxScan() {
+        if (mediaPlayer == null || currentPlayingFile == null || currentPlayingFile.isEmpty()) return;
+        if (currentPlayingFile.startsWith("http://") || currentPlayingFile.startsWith("https://")) return;
+        if (!JukeboxTrackManager.isAutoDetectEnabled(this)) return;
+
+        long durationMs = mediaPlayer.getDuration();
+        // Auto-scan multi-minute files (>= 3 minutes) automatically in background when Track 1 starts playing
+        if (durationMs < 3 * 60_000L) return;
+        if (JukeboxTrackManager.hasAnalyzedMarker(this, currentPlayingFile)) return;
+        if (isAutoJukeboxScanRunning && currentPlayingFile.equals(currentJukeboxScannedPath)) return;
+
+        final String targetPath = currentPlayingFile;
+        currentJukeboxScannedPath = targetPath;
+        isAutoJukeboxScanRunning = true;
+        int sens = JukeboxTrackManager.getDefaultSensitivity(this);
+
+        if (btnJukebox != null) {
+            btnJukebox.setText("Jukebox...");
+        }
+        if (tvNowPlayingArtistAlbum != null) {
+            tvNowPlayingArtistAlbum.setText("Auto-scanning Jukebox tracks...");
+            tvNowPlayingArtistAlbum.setVisibility(View.VISIBLE);
+        }
+
+        JukeboxTrackManager.scanAudioSilenceAsync(this, targetPath, sens, null, new JukeboxTrackManager.ScanCallback() {
+            @Override
+            public void onProgress(int percent, long scannedMs, long totalMs) {}
+
+            @Override
+            public void onPartialTracks(List<JukeboxTrackManager.JukeboxTrack> tracks, long totalDurationMs) {
+                if (isFinishing() || isDestroyed()) return;
+                if (targetPath.equals(currentPlayingFile) && tracks != null && tracks.size() > 1) {
+                    activeJukeboxTracks.clear();
+                    activeJukeboxTracks.addAll(tracks);
+                    int curIdx = (mediaPlayer != null)
+                            ? JukeboxTrackManager.getTrackIndexAtPosition(activeJukeboxTracks, mediaPlayer.getCurrentPosition())
+                            : 0;
+                    lastReportedJukeboxTrackIdx = Math.max(0, curIdx);
+                    updateJukeboxTrackUI(lastReportedJukeboxTrackIdx);
+                }
+            }
+
+            @Override
+            public void onCompleted(List<JukeboxTrackManager.JukeboxTrack> tracks, long totalDurationMs) {
+                isAutoJukeboxScanRunning = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (targetPath.equals(currentPlayingFile)) {
+                    if (tracks != null && tracks.size() > 1) {
+                        refreshActiveJukeboxTracksForCurrentFile();
+                        int curIdx = (mediaPlayer != null)
+                                ? JukeboxTrackManager.getTrackIndexAtPosition(activeJukeboxTracks, mediaPlayer.getCurrentPosition())
+                                : 0;
+                        updateJukeboxTrackUI(Math.max(0, curIdx));
+                        String msg = "Jukebox ready: " + tracks.size() + " tracks";
+                        Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                        announceAccessibility(msg + ". Use Next and Previous buttons to switch tracks.");
+                    } else {
+                        JukeboxTrackManager.saveEmptyScanResult(MainActivity.this, targetPath);
+                        refreshActiveJukeboxTracksForCurrentFile();
+                        loadTrackMetadataAsync(currentPlayingFile, new File(targetPath).getName());
+                    }
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+                isAutoJukeboxScanRunning = false;
+                if (targetPath.equals(currentPlayingFile)) {
+                    updateJukeboxButtonUI();
+                }
+            }
+        });
+    }
+
+    private void jumpToJukeboxTrack(int trackIndex, boolean announce) {
+        if (mediaPlayer == null || activeJukeboxTracks.isEmpty()) return;
+        if (trackIndex < 0 || trackIndex >= activeJukeboxTracks.size()) return;
+
+        JukeboxTrackManager.JukeboxTrack target = activeJukeboxTracks.get(trackIndex);
+        long targetPos = Math.max(0L, target.startMs);
+
+        Runnable doSeekAndPlay = () -> {
+            if (mediaPlayer == null) return;
+            mediaPlayer.seekTo(targetPos);
+            if (!mediaPlayer.isPlaying()) {
+                mediaPlayer.play();
+                if (btnPlay != null) btnPlay.setText("Pause");
+            }
+            lastReportedJukeboxTrackIdx = trackIndex;
+            updatePlaybackProgressUI();
+            updateJukeboxTrackUI(trackIndex);
+            updateMediaSessionState(PlaybackState.STATE_PLAYING);
+            if (announce) {
+                announceAccessibility("Track " + (trackIndex + 1) + " of " + activeJukeboxTracks.size() + ": " + target.title + ", at " + formatTimeSpeech(targetPos));
+            }
+        };
+
+        if (mediaPlayer.isPlaying() && currentFadeMultiplier > 0) {
+            fadeAudio(-1f, 0.0f, 180, () -> {
+                if (mediaPlayer != null) {
+                    mediaPlayer.setVolume(0f);
+                    doSeekAndPlay.run();
+                    handler.postDelayed(() -> fadeAudio(0.0f, 1.0f, 300, null), 40);
+                }
+            });
+        } else {
+            mediaPlayer.setVolume(1.0f);
+            doSeekAndPlay.run();
+        }
+    }
+
+    private void addManualSplitAtCurrentPosition() {
+        if (mediaPlayer == null || currentPlayingFile == null || currentPlayingFile.isEmpty()) {
+            Toast.makeText(this, "Play an audio file first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        long pos = Math.max(0L, mediaPlayer.getCurrentPosition());
+        long total = Math.max(pos + 1000L, mediaPlayer.getDuration());
+        List<JukeboxTrackManager.JukeboxTrack> list = new ArrayList<>(JukeboxTrackManager.getSavedTracks(this, currentPlayingFile));
+        if (list.isEmpty()) {
+            list.add(new JukeboxTrackManager.JukeboxTrack(1, "Track 1", 0L, total));
+        }
+
+        // Prevent duplicate split within 2 seconds
+        for (JukeboxTrackManager.JukeboxTrack t : list) {
+            if (Math.abs(t.startMs - pos) < 2000L) {
+                Toast.makeText(this, "A track marker already exists near this position", Toast.LENGTH_SHORT).show();
+                return;
+            }
+        }
+
+        List<Long> starts = new ArrayList<>();
+        List<String> existingTitles = new ArrayList<>();
+        for (JukeboxTrackManager.JukeboxTrack t : list) {
+            starts.add(t.startMs);
+            existingTitles.add(t.title);
+        }
+        starts.add(pos);
+        java.util.Collections.sort(starts);
+
+        List<JukeboxTrackManager.JukeboxTrack> rebuilt = new ArrayList<>();
+        for (int i = 0; i < starts.size(); i++) {
+            long s = starts.get(i);
+            long e = (i + 1 < starts.size()) ? starts.get(i + 1) : total;
+            rebuilt.add(new JukeboxTrackManager.JukeboxTrack(i + 1, "Track " + (i + 1), s, e));
+        }
+
+        JukeboxTrackManager.saveTracks(this, currentPlayingFile, rebuilt, true);
+        refreshActiveJukeboxTracksForCurrentFile();
+        int curIdx = JukeboxTrackManager.getTrackIndexAtPosition(activeJukeboxTracks, pos);
+        updateJukeboxTrackUI(Math.max(0, curIdx));
+        String msg = "Split added at " + formatTime(pos) + " (" + rebuilt.size() + " tracks total)";
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+        announceAccessibility(msg);
+    }
+
+    private void showJukeboxTracksDialog(String targetFilePath) {
+        if (targetFilePath == null || targetFilePath.isEmpty()) {
+            Toast.makeText(this, "Play or select an audio file first", Toast.LENGTH_SHORT).show();
+            announceAccessibility("Play or select an audio file first");
+            return;
+        }
+        if (targetFilePath.startsWith("http://") || targetFilePath.startsWith("https://")) {
+            Toast.makeText(this, "Silence splitting works on local/downloaded audio files", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        List<JukeboxTrackManager.JukeboxTrack> saved = JukeboxTrackManager.getSavedTracks(this, targetFilePath);
+        if (saved == null || saved.size() <= 1) {
+            startInteractiveJukeboxScan(targetFilePath, JukeboxTrackManager.getDefaultSensitivity(this));
+            return;
+        }
+
+        String fileName = new File(targetFilePath).getName();
+        int currentActiveIdx = (targetFilePath.equals(currentPlayingFile) && mediaPlayer != null)
+                ? JukeboxTrackManager.getTrackIndexAtPosition(saved, mediaPlayer.getCurrentPosition())
+                : -1;
+
+        List<String> displayItems = new ArrayList<>();
+        for (int i = 0; i < saved.size(); i++) {
+            JukeboxTrackManager.JukeboxTrack t = saved.get(i);
+            long dur = Math.max(0L, t.endMs - t.startMs);
+            String prefix = (i == currentActiveIdx) ? "▶ " : "";
+            String line = prefix + (i + 1) + ". " + t.title + " (" + formatTime(t.startMs) + " – " + formatTime(t.endMs) + ", " + formatTime(dur) + ")";
+            displayItems.add(line);
+        }
+
+        android.widget.ListView lv = new android.widget.ListView(this);
+        ArrayAdapter<String> lvAdapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, displayItems);
+        lv.setAdapter(lvAdapter);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Jukebox: " + fileName + " (" + saved.size() + " Tracks)")
+                .setView(lv)
+                .setPositiveButton("Re-scan Silence", (d, w) -> showSensitivityScanDialog(targetFilePath))
+                .setNeutralButton(targetFilePath.equals(currentPlayingFile) ? "Add Split Here" : "Close", (d, w) -> {
+                    if (targetFilePath.equals(currentPlayingFile)) {
+                        addManualSplitAtCurrentPosition();
+                    }
+                })
+                .setNegativeButton("Clear Splits", (d, w) -> {
+                    JukeboxTrackManager.clearTracks(this, targetFilePath);
+                    if (targetFilePath.equals(currentPlayingFile)) {
+                        refreshActiveJukeboxTracksForCurrentFile();
+                        loadTrackMetadataAsync(currentPlayingFile, fileName);
+                        updateMediaNotification();
+                    }
+                    Toast.makeText(this, "Jukebox track markers cleared", Toast.LENGTH_SHORT).show();
+                    announceAccessibility("Jukebox track markers cleared");
+                })
+                .create();
+
+        lv.setOnItemClickListener((parent, view, position, id) -> {
+            dialog.dismiss();
+            JukeboxTrackManager.JukeboxTrack selected = saved.get(position);
+            if (targetFilePath.equals(currentPlayingFile) && mediaPlayer != null) {
+                jumpToJukeboxTrack(position, true);
+            } else {
+                executePlayAudioFile(targetFilePath, selected.startMs);
+                announceAccessibility("Playing " + selected.title + " in " + fileName);
+            }
+        });
+
+        lv.setOnItemLongClickListener((parent, view, position, id) -> {
+            showJukeboxTrackEditDialog(targetFilePath, saved, position, dialog);
+            return true;
+        });
+
+        dialog.show();
+    }
+
+    private void showJukeboxTrackEditDialog(String filePath, List<JukeboxTrackManager.JukeboxTrack> tracks, int position, AlertDialog parentDialog) {
+        JukeboxTrackManager.JukeboxTrack track = tracks.get(position);
+        List<String> actions = new ArrayList<>();
+        actions.add("Rename Track");
+        if (position > 0) {
+            actions.add("Merge with Previous Track (Remove Split)");
+        }
+        String[] arr = actions.toArray(new String[0]);
+
+        new AlertDialog.Builder(this)
+                .setTitle(track.title + " (" + formatTime(track.startMs) + ")")
+                .setItems(arr, (d, which) -> {
+                    if (which == 0) {
+                        EditText et = new EditText(this);
+                        et.setText(track.title);
+                        et.setSelection(track.title.length());
+                        new AlertDialog.Builder(this)
+                                .setTitle("Rename Track")
+                                .setView(et)
+                                .setPositiveButton("Save", (d2, w2) -> {
+                                    String newName = et.getText().toString().trim();
+                                    if (!newName.isEmpty()) {
+                                        track.title = newName;
+                                        JukeboxTrackManager.saveTracks(this, filePath, tracks, true);
+                                        if (filePath.equals(currentPlayingFile)) {
+                                            refreshActiveJukeboxTracksForCurrentFile();
+                                        }
+                                        parentDialog.dismiss();
+                                        showJukeboxTracksDialog(filePath);
+                                    }
+                                })
+                                .setNegativeButton("Cancel", null)
+                                .show();
+                    } else if (which == 1 && position > 0) {
+                        JukeboxTrackManager.JukeboxTrack prev = tracks.get(position - 1);
+                        prev.endMs = track.endMs;
+                        tracks.remove(position);
+                        JukeboxTrackManager.saveTracks(this, filePath, tracks, true);
+                        if (filePath.equals(currentPlayingFile)) {
+                            refreshActiveJukeboxTracksForCurrentFile();
+                        }
+                        parentDialog.dismiss();
+                        showJukeboxTracksDialog(filePath);
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showSensitivityScanDialog(String targetFilePath) {
+        String[] levels = new String[]{
+                "Normal (Recommended — 1.0s+ silence)",
+                "High (1.0s+ soft / noisy pauses)",
+                "Low (1.5s+ deep silence gaps)"
+        };
+        int defaultSens = JukeboxTrackManager.getDefaultSensitivity(this);
+        int checkedIdx = (defaultSens == JukeboxTrackManager.SENSITIVITY_HIGH) ? 1
+                : (defaultSens == JukeboxTrackManager.SENSITIVITY_LOW ? 2 : 0);
+
+        final int[] chosenIdx = {checkedIdx};
+        new AlertDialog.Builder(this)
+                .setTitle("Auto-Detect Jukebox Tracks")
+                .setSingleChoiceItems(levels, checkedIdx, (d, which) -> chosenIdx[0] = which)
+                .setPositiveButton("Scan Audio Now", (d, w) -> {
+                    int sens = JukeboxTrackManager.SENSITIVITY_NORMAL;
+                    if (chosenIdx[0] == 1) sens = JukeboxTrackManager.SENSITIVITY_HIGH;
+                    else if (chosenIdx[0] == 2) sens = JukeboxTrackManager.SENSITIVITY_LOW;
+                    JukeboxTrackManager.setDefaultSensitivity(this, sens);
+                    startInteractiveJukeboxScan(targetFilePath, sens);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void startInteractiveJukeboxScan(String targetFilePath, int sensitivity) {
+        java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(50, 40, 50, 20);
+
+        android.widget.ProgressBar pb = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setMax(100);
+        pb.setProgress(0);
+        layout.addView(pb);
+
+        TextView tvMsg = new TextView(this);
+        tvMsg.setText("Scanning audio for 1.0s+ silence gaps... 0%");
+        tvMsg.setPadding(0, 20, 0, 0);
+        layout.addView(tvMsg);
+
+        AlertDialog scanDialog = new AlertDialog.Builder(this)
+                .setTitle("Detecting Jukebox Tracks")
+                .setView(layout)
+                .setCancelable(false)
+                .setNegativeButton("Cancel", (d, w) -> cancelled.set(true))
+                .create();
+        scanDialog.show();
+
+        announceAccessibility("Scanning audio for silence gaps. Please wait.");
+
+        JukeboxTrackManager.scanAudioSilenceAsync(this, targetFilePath, sensitivity, cancelled, new JukeboxTrackManager.ScanCallback() {
+            @Override
+            public void onProgress(int percent, long scannedMs, long totalMs) {
+                if (scanDialog.isShowing()) {
+                    pb.setProgress(percent);
+                    tvMsg.setText("Scanning " + formatTime(scannedMs) + " / " + formatTime(totalMs) + " (" + percent + "%)");
+                }
+            }
+
+            @Override
+            public void onCompleted(List<JukeboxTrackManager.JukeboxTrack> tracks, long totalDurationMs) {
+                if (scanDialog.isShowing()) scanDialog.dismiss();
+                if (tracks == null || tracks.size() <= 1) {
+                    JukeboxTrackManager.saveEmptyScanResult(MainActivity.this, targetFilePath);
+                    refreshActiveJukeboxTracksForCurrentFile();
+                    String msg = "No silence gaps detected. Try 'High' sensitivity or add split markers manually.";
+                    Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                    announceAccessibility(msg);
+                    return;
+                }
+
+                if (targetFilePath.equals(currentPlayingFile)) {
+                    refreshActiveJukeboxTracksForCurrentFile();
+                    int curIdx = (mediaPlayer != null)
+                            ? JukeboxTrackManager.getTrackIndexAtPosition(activeJukeboxTracks, mediaPlayer.getCurrentPosition())
+                            : 0;
+                    updateJukeboxTrackUI(Math.max(0, curIdx));
+                }
+                String msg = "Detected " + tracks.size() + " tracks in Jukebox!";
+                Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
+                announceAccessibility(msg);
+                showJukeboxTracksDialog(targetFilePath);
+            }
+
+            @Override
+            public void onError(String message) {
+                if (scanDialog.isShowing()) scanDialog.dismiss();
+                Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show();
+                announceAccessibility(message);
+            }
+        });
+    }
+
     @Override
     protected void onDestroy() {
         if (AudioRoutingManager.getInstance().isAudioSeparationEnabled(this)) {
@@ -11255,27 +12159,37 @@ public class MainActivity extends AppCompatActivity {
             try { getContentResolver().unregisterContentObserver(volumeContentObserver); } catch (Exception ignored) {}
             volumeContentObserver = null;
         }
-        handler.removeCallbacks(trackFadeMonitorRunnable);
-        if (pendingSeekFadeInRunnable != null) {
-            handler.removeCallbacks(pendingSeekFadeInRunnable);
-            pendingSeekFadeInRunnable = null;
-        }
+        handler.removeCallbacksAndMessages(null);
+        volHandler.removeCallbacksAndMessages(null);
         if (volumeAnimator != null && volumeAnimator.isRunning()) {
             volumeAnimator.cancel();
             volumeAnimator = null;
         }
         if (mediaPlayer != null) {
-            resetAB();
-            mediaPlayer.release();
+            try {
+                resetAB();
+                mediaPlayer.release();
+            } catch (Exception ignored) {}
             mediaPlayer = null;
         }
-        if (equalizer != null) { equalizer.release(); equalizer = null; }
-        if (loudnessEnhancer != null) { loudnessEnhancer.release(); loudnessEnhancer = null; }
-        if (virtualizer != null) { virtualizer.release(); virtualizer = null; }
+        if (equalizer != null) {
+            try { equalizer.release(); } catch (Exception ignored) {}
+            equalizer = null;
+        }
+        if (loudnessEnhancer != null) {
+            try { loudnessEnhancer.release(); } catch (Exception ignored) {}
+            loudnessEnhancer = null;
+        }
+        if (virtualizer != null) {
+            try { virtualizer.release(); } catch (Exception ignored) {}
+            virtualizer = null;
+        }
 
         if (mediaSession != null) {
-            mediaSession.setActive(false);
-            mediaSession.release();
+            try {
+                mediaSession.setActive(false);
+                mediaSession.release();
+            } catch (Exception ignored) {}
         }
         dismissMediaNotification();
         if (instance == this) {

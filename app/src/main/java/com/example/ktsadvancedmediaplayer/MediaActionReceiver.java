@@ -158,10 +158,12 @@ public class MediaActionReceiver extends BroadcastReceiver {
                     break;
             }
         } else {
-            Intent launchIntent = new Intent(context, MainActivity.class);
-            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            launchIntent.setAction(action);
-            context.startActivity(launchIntent);
+            try {
+                Intent launchIntent = new Intent(context, MainActivity.class);
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                launchIntent.setAction(action);
+                context.startActivity(launchIntent);
+            } catch (Exception ignored) {}
         }
     }
 }

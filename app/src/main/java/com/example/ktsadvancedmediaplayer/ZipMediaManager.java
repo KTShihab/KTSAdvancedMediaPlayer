@@ -453,6 +453,51 @@ public class ZipMediaManager {
         }
     }
 
+    public static List<File> getZipFilesInFolder(File folder) {
+        List<File> zipFiles = new ArrayList<>();
+        if (folder == null || !folder.exists() || !folder.isDirectory()) return zipFiles;
+        File[] files = folder.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (!f.isDirectory() && !f.isHidden() && !f.getName().startsWith(".") && isZipFile(f.getName())) {
+                    zipFiles.add(f);
+                }
+            }
+            zipFiles.sort((f1, f2) -> NATURAL_ORDER_COMPARATOR.compare(f1.getName(), f2.getName()));
+        }
+        return zipFiles;
+    }
+
+    public static void collectZipFilesRecursive(File dir, List<File> out) {
+        if (dir == null || !dir.exists() || !dir.isDirectory() || out == null) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        java.util.Arrays.sort(files, (f1, f2) -> NATURAL_ORDER_COMPARATOR.compare(f1.getName(), f2.getName()));
+        for (File f : files) {
+            if (f.isHidden() || f.getName().startsWith(".")) continue;
+            if (f.isDirectory()) {
+                collectZipFilesRecursive(f, out);
+            } else if (isZipFile(f.getName())) {
+                out.add(f);
+            }
+        }
+    }
+
+    public static File findNextZipInFolder(File currentZipFile) {
+        if (currentZipFile == null) return null;
+        File parent = currentZipFile.getParentFile();
+        if (parent == null || !parent.exists() || !parent.isDirectory()) return null;
+        List<File> zips = getZipFilesInFolder(parent);
+        if (zips.size() <= 1) return null;
+        String currentPath = currentZipFile.getAbsolutePath();
+        for (int i = 0; i < zips.size(); i++) {
+            if (zips.get(i).getAbsolutePath().equals(currentPath)) {
+                return (i + 1 < zips.size()) ? zips.get(i + 1) : null;
+            }
+        }
+        return null;
+    }
+
     public static String formatFileSize(long bytes) {
         if (bytes <= 0) return "0 B";
         int exp = (int) (Math.log(bytes) / Math.log(1024));

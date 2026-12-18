@@ -375,7 +375,7 @@
                         android:textSize="11sp" />
                 </LinearLayout>
 
-                <!-- Secondary Controls: Speed, Time, Loop, Bookmark -->
+                <!-- Secondary Controls: Speed, Time, Loop, Jukebox, Bookmark -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -387,33 +387,53 @@
                         android:id="@+id/btnSpeed"
                         android:layout_width="0dp"
                         android:layout_height="38dp"
-                        android:layout_weight="1"
+                        android:layout_weight="0.95"
                         android:text="Speed"
                         android:textColor="#FFFFFF"
                         android:backgroundTint="#2D2D2D"
-                        android:textSize="11sp"
+                        android:padding="2dp"
+                        android:textSize="10sp"
+                        android:textAllCaps="false"
                         android:layout_marginEnd="3dp" />
 
                     <Button
                         android:id="@+id/btnJump"
                         android:layout_width="0dp"
                         android:layout_height="38dp"
-                        android:layout_weight="1"
+                        android:layout_weight="0.85"
                         android:text="Time"
                         android:textColor="#FFFFFF"
                         android:backgroundTint="#2D2D2D"
-                        android:textSize="11sp"
+                        android:padding="2dp"
+                        android:textSize="10sp"
+                        android:textAllCaps="false"
                         android:layout_marginEnd="3dp" />
 
                     <Button
                         android:id="@+id/btnLoop"
                         android:layout_width="0dp"
                         android:layout_height="38dp"
-                        android:layout_weight="1"
+                        android:layout_weight="0.85"
                         android:text="Loop"
                         android:textColor="#FFFFFF"
                         android:backgroundTint="#2D2D2D"
-                        android:textSize="11sp"
+                        android:padding="2dp"
+                        android:textSize="10sp"
+                        android:textAllCaps="false"
+                        android:layout_marginEnd="3dp" />
+
+                    <Button
+                        android:id="@+id/btnJukebox"
+                        android:layout_width="0dp"
+                        android:layout_height="38dp"
+                        android:layout_weight="1.1"
+                        android:text="Jukebox"
+                        android:textColor="#FFFFFF"
+                        android:backgroundTint="#2D2D2D"
+                        android:padding="2dp"
+                        android:textSize="10sp"
+                        android:textAllCaps="false"
+                        android:contentDescription="Jukebox tracks: split long audio by silence into separate tracks"
                         android:layout_marginEnd="3dp" />
 
                     <Button
@@ -424,7 +444,9 @@
                         android:text="Bookmark"
                         android:textColor="#FFFFFF"
                         android:backgroundTint="#2D2D2D"
-                        android:textSize="10sp" />
+                        android:padding="2dp"
+                        android:textSize="10sp"
+                        android:textAllCaps="false" />
                 </LinearLayout>
 
                 <LinearLayout
@@ -798,7 +820,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:minHeight="54dp"
-                        android:text="Playback &amp; Navigation\nResume, auto-play next folder, sleep timer, slider step"
+                        android:text="Playback &amp; Navigation\nResume, jukebox track split, auto-play next folder, sleep timer, slider step"
                         android:textColor="#FFFFFF"
                         android:backgroundTint="#2D2D2D"
                         android:textAllCaps="false"
@@ -808,7 +830,7 @@
                         android:paddingTop="10dp"
                         android:paddingBottom="10dp"
                         android:textSize="14sp"
-                        android:contentDescription="Playback and Navigation folder. Resume, auto-play next folder, sleep timer, slider step. Double tap to open."
+                        android:contentDescription="Playback and Navigation folder. Resume, jukebox track split, auto-play next folder, sleep timer, slider step. Double tap to open."
                         android:layout_marginBottom="8dp" />
 
                     <!-- Folder 2: Audio Effects & Equalizer -->
@@ -988,6 +1010,17 @@
                         android:text="Auto-Play Next Folder: OFF"
                         android:textAllCaps="false"
                         android:textColor="#FFFFFF"
+                        android:layout_marginBottom="6dp" />
+
+                    <Button
+                        android:id="@+id/btnAutoJukeboxToggle"
+                        android:layout_width="match_parent"
+                        android:layout_height="46dp"
+                        android:backgroundTint="#2D2D2D"
+                        android:text="Auto Jukebox Split (Long Audio): ON"
+                        android:textAllCaps="false"
+                        android:textColor="#FFFFFF"
+                        android:contentDescription="Automatically detect silence and split long audio files into Jukebox tracks"
                         android:layout_marginBottom="6dp" />
 
                     <Button
